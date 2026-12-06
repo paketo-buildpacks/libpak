@@ -44,6 +44,11 @@ type Logger interface {
 	HeaderWriter() io.Writer
 	IsHeaderEnabled() bool
 
+	Info(a ...interface{})
+	Infof(format string, a ...interface{})
+	InfoWriter() io.Writer
+	IsInfoEnabled() bool
+
 	TerminalError(err IdentifiableError)
 	TerminalErrorWriter() io.Writer
 	IsTerminalErrorEnabled() bool
@@ -59,6 +64,7 @@ type PaketoLogger struct {
 	debug          io.Writer
 	body           io.Writer
 	header         io.Writer
+	info           io.Writer
 	terminalBody   io.Writer
 	terminalHeader io.Writer
 	title          io.Writer
@@ -70,6 +76,7 @@ func NewDiscardLogger() PaketoLogger {
 		debug:          io.Discard,
 		body:           io.Discard,
 		header:         io.Discard,
+		info:           io.Discard,
 		terminalBody:   io.Discard,
 		terminalHeader: io.Discard,
 		title:          io.Discard,
@@ -95,6 +102,7 @@ func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogge
 		debug:          debugWriter,
 		body:           NewWriter(writer, WithAttributes(color.Faint), WithIndent(2)),
 		header:         NewWriter(writer, WithIndent(1)),
+		info:           writer,
 		terminalBody:   NewWriter(writer, WithAttributes(color.FgRed, color.Bold), WithIndent(1)),
 		terminalHeader: NewWriter(writer, WithAttributes(color.FgRed)),
 		title:          NewWriter(writer, WithAttributes(color.FgBlue)),
@@ -163,6 +171,36 @@ func (l PaketoLogger) HeaderWriter() io.Writer {
 // IsHeaderEnabled indicates whether header logging is enabled.
 func (l PaketoLogger) IsHeaderEnabled() bool {
 	return l.header != nil
+}
+
+// Info formats using the default formats for its operands and logs a message to the configured info writer, without
+// color or indentation. Spaces are added between operands when neither is a string.
+func (l PaketoLogger) Info(a ...interface{}) {
+	if !l.IsInfoEnabled() {
+		return
+	}
+
+	l.print(l.info, a...)
+}
+
+// Infof formats according to a format specifier and logs a message to the configured info writer, without color or
+// indentation.
+func (l PaketoLogger) Infof(format string, a ...interface{}) {
+	if !l.IsInfoEnabled() {
+		return
+	}
+
+	l.printf(l.info, format, a...)
+}
+
+// InfoWriter returns the configured info writer.
+func (l PaketoLogger) InfoWriter() io.Writer {
+	return l.info
+}
+
+// IsInfoEnabled indicates whether info logging is enabled.
+func (l PaketoLogger) IsInfoEnabled() bool {
+	return l.info != nil
 }
 
 // IdentifiableError is an error associated with an Identifiable for logging purposes.
