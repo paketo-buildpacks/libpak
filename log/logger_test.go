@@ -151,6 +151,24 @@ func testLogger(t *testing.T, context spec.G, it spec.S) {
 			Expect(l.HeaderWriter()).NotTo(BeNil())
 		})
 
+		it("writes info log", func() {
+			l.Info("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("writes info formatted log", func() {
+			l.Infof("test-%s\ntest-%s", "message-1", "message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("returns info writer", func() {
+			Expect(l.InfoWriter()).NotTo(BeNil())
+		})
+
+		it("indicates that info is enabled", func() {
+			Expect(l.IsInfoEnabled()).To(BeTrue())
+		})
+
 		it("writes terminal error", func() {
 			l.TerminalError(log.IdentifiableError{Name: "test-name", Description: "test-description", Err: fmt.Errorf("test-error")})
 			Expect(b.String()).To(Equal("\x1b[31m\x1b[0m\n\x1b[31m\x1b[1mtest-name\x1b[0m\x1b[31m test-description\x1b[0m\n\x1b[31;1m  test-error\x1b[0m\n"))
