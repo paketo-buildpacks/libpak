@@ -68,6 +68,8 @@ type PaketoLogger struct {
 	terminalBody   io.Writer
 	terminalHeader io.Writer
 	title          io.Writer
+
+	metadata *logMetadata
 }
 
 // NewDiscardLogger creates a new instance of PaketoLogger that discards all log messages. Useful in testing.
@@ -80,6 +82,7 @@ func NewDiscardLogger() PaketoLogger {
 		terminalBody:   io.Discard,
 		terminalHeader: io.Discard,
 		title:          io.Discard,
+		metadata:       &logMetadata{},
 	}
 }
 
@@ -92,20 +95,64 @@ func NewPaketoLogger(writer io.Writer) PaketoLogger {
 // Option is a function for configuring a Logger instance.
 type Option func(logger PaketoLogger) PaketoLogger
 
-func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogger {
-	var debugWriter io.Writer
-	if strings.ToLower(os.Getenv("BP_LOG_LEVEL")) == "debug" || os.Getenv("BP_DEBUG") != "" {
-		debugWriter = NewWriter(writer, WithAttributes(color.BgCyan))
+// WithSource overrides the source identifier recorded on structured JSON log entries. It has no
+// effect on plain text rendering.
+func WithSource(source string) Option {
+	return func(l PaketoLogger) PaketoLogger {
+		if l.metadata != nil {
+			l.metadata.source = source
+		}
+		return l
 	}
+}
 
-	l := PaketoLogger{
-		debug:          debugWriter,
-		body:           NewWriter(writer, WithAttributes(color.Faint), WithIndent(2)),
-		header:         NewWriter(writer, WithIndent(1)),
-		info:           writer,
-		terminalBody:   NewWriter(writer, WithAttributes(color.FgRed, color.Bold), WithIndent(1)),
-		terminalHeader: NewWriter(writer, WithAttributes(color.FgRed)),
-		title:          NewWriter(writer, WithAttributes(color.FgBlue)),
+// WithStream overrides the stream identifier recorded on structured JSON log entries. It has no
+// effect on plain text rendering.
+func WithStream(stream string) Option {
+	return func(l PaketoLogger) PaketoLogger {
+		if l.metadata != nil {
+			l.metadata.stream = stream
+		}
+		return l
+	}
+}
+
+func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogger {
+	metadata := &logMetadata{source: "buildpack", stream: "stdout"}
+	debugEnabled := strings.ToLower(os.Getenv("BP_LOG_LEVEL")) == "debug" || os.Getenv("BP_DEBUG") != ""
+
+	l := PaketoLogger{metadata: metadata}
+
+	// The output format is decided exactly once here, by building only the writer chain the
+	// selected format needs, so writers for the other format are never allocated. The logging
+	// methods themselves stay fully format-agnostic and plain-mode behavior is byte-for-byte
+	// unchanged. Levels map onto the writers used in plain mode: everything informational shares
+	// the info encoder, terminal errors get the error encoder, and the debug encoder exists only
+	// when debug logging is enabled.
+	if CurrentFormat() == JSON {
+		info := newJSONWriter(writer, "info", metadata)
+		warn := newJSONWriter(writer, "error", metadata)
+
+		l.body = info
+		l.header = info
+		l.info = info
+		l.title = info
+		l.terminalBody = warn
+		l.terminalHeader = warn
+
+		if debugEnabled {
+			l.debug = newJSONWriter(writer, "debug", metadata)
+		}
+	} else {
+		if debugEnabled {
+			l.debug = NewWriter(writer, WithAttributes(color.BgCyan))
+		}
+		l.body = NewWriter(writer, WithAttributes(color.Faint), WithIndent(2))
+		l.header = NewWriter(writer, WithIndent(1))
+		l.info = writer
+		l.terminalBody = NewWriter(writer, WithAttributes(color.FgRed, color.Bold), WithIndent(1))
+		l.terminalHeader = NewWriter(writer, WithAttributes(color.FgRed))
+		l.title = NewWriter(writer, WithAttributes(color.FgBlue))
 	}
 
 	for _, option := range options {
