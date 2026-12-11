@@ -19,6 +19,7 @@ package libpak
 import (
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -69,6 +70,10 @@ type DependencyCache struct {
 
 	// Alternative sources used for downloading dependencies.
 	DependencyMirrors map[string]string
+
+	// DependencyFallbackMirrors are mirrors, in the format of DependencyMirrors, that are only tried after the URI of
+	// a dependency answered 404.
+	DependencyFallbackMirrors map[string]string
 }
 
 // NewDependencyCache creates a new instance setting the default cache path (<BUILDPACK_PATH>/dependencies) and user
@@ -80,6 +85,11 @@ type DependencyCache struct {
 // Such alternative locations can be configured using bindings of type "dependency-mirror", avoiding too many "dependency-mapping" bindings.
 // Environment variables named "BP_DEPENDENCY_MIRROR" (default) or "BP_DEPENDENCY_MIRROR_<HOSTNAME>" (hostname-specific mirror)
 // can also be used for the same purpose.
+//
+// A fallback mirror is only tried after the URI of a dependency answered 404, for a location that stops serving a
+// version once a newer one is released. It is set with "BP_DEPENDENCY_FALLBACK_MIRROR" (default) or
+// "BP_DEPENDENCY_FALLBACK_MIRROR_<HOSTNAME>", as an environment variable or as the default of a configuration in the
+// buildpack.toml of buildModulePath.
 func NewDependencyCache(buildModuleID string, buildModuleVersion string, buildModulePath string, platformBindings libcnb.Bindings, logger log.Logger) (DependencyCache, error) {
 	cache := DependencyCache{
 		CachePath:         filepath.Join(buildModulePath, "dependencies"),
@@ -107,6 +117,7 @@ func NewDependencyCache(buildModuleID string, buildModuleVersion string, buildMo
 		return DependencyCache{}, fmt.Errorf("unable to process dependency-mirror bindings\n%w", err)
 	}
 	cache.setDependencyMirrors(bindingMirrors)
+	cache.setDependencyFallbackMirrors(buildModulePath)
 
 	return cache, nil
 }
@@ -170,6 +181,43 @@ func (d *DependencyCache) setDependencyMirrors(bindingMirrors map[string]string)
 				continue
 			}
 			d.DependencyMirrors[decodeHostnameEnv(hostnameEncoded, d)] = envPair[1]
+		}
+	}
+}
+
+// setDependencyFallbackMirrors reads the fallback mirrors from the configuration defaults of the buildpack.toml in
+// buildModulePath, if it can be read, then from the environment. An empty environment variable removes a default.
+func (d *DependencyCache) setDependencyFallbackMirrors(buildModulePath string) {
+	d.DependencyFallbackMirrors = map[string]string{}
+
+	set := func(name string, mirror string) {
+		hostnameSuffix, isFallbackMirror := strings.CutPrefix(name, "BP_DEPENDENCY_FALLBACK_MIRROR")
+		if !isFallbackMirror {
+			return
+		}
+
+		hostname := decodeHostnameEnv(strings.TrimPrefix(hostnameSuffix, "_"), d)
+		if mirror == "" {
+			delete(d.DependencyFallbackMirrors, hostname)
+		} else {
+			d.DependencyFallbackMirrors[hostname] = mirror
+		}
+	}
+
+	var descriptor struct {
+		Metadata struct {
+			Configurations []BuildModuleConfiguration `toml:"configurations"`
+		} `toml:"metadata"`
+	}
+	if _, err := toml.DecodeFile(filepath.Join(buildModulePath, "buildpack.toml"), &descriptor); err == nil {
+		for _, c := range descriptor.Metadata.Configurations {
+			set(c.Name, c.Default)
+		}
+	}
+
+	for _, env := range os.Environ() {
+		if name, mirror, ok := strings.Cut(env, "="); ok {
+			set(name, mirror)
 		}
 	}
 }
@@ -258,6 +306,7 @@ func (d *DependencyCache) Artifact(dependency BuildModuleDependency, mods ...Req
 	} else {
 		d.setDependencyMirror(urlP, mirror)
 	}
+	ownURI := !isBinding && mirror == ""
 
 	if checksum == "" {
 		d.Logger.Headerf("%s Dependency has no checksum. Skipping cache.",
@@ -265,7 +314,7 @@ func (d *DependencyCache) Artifact(dependency BuildModuleDependency, mods ...Req
 
 		d.Logger.Bodyf("%s from %s", color.YellowString("Downloading"), urlP.Redacted())
 		artifact = filepath.Join(d.DownloadPath, filepath.Base(urlP.Path))
-		if err := d.download(urlP, artifact, mods...); err != nil {
+		if err := d.downloadWithFallback(urlP, ownURI, artifact, mods...); err != nil {
 			return nil, fmt.Errorf("unable to download %s\n%w", urlP.Redacted(), err)
 		}
 
@@ -297,7 +346,7 @@ func (d *DependencyCache) Artifact(dependency BuildModuleDependency, mods ...Req
 
 	d.Logger.Bodyf("%s from %s", color.YellowString("Downloading"), urlP.Redacted())
 	artifact = filepath.Join(d.DownloadPath, checksum.Hash(), filepath.Base(urlP.Path))
-	if err := d.download(urlP, artifact, mods...); err != nil {
+	if err := d.downloadWithFallback(urlP, ownURI, artifact, mods...); err != nil {
 		return nil, fmt.Errorf("unable to download %s\n%w", urlP.Redacted(), err)
 	}
 
@@ -322,6 +371,48 @@ func (d *DependencyCache) Artifact(dependency BuildModuleDependency, mods ...Req
 	}
 
 	return os.Open(artifact)
+}
+
+// downloadWithFallback downloads from url. When that answers 404 and url is the dependency's own URI, it tries the
+// fallback mirror of that host, or the default one. The request modifiers are not applied to the mirror.
+func (d DependencyCache) downloadWithFallback(url *url.URL, ownURI bool, destination string, mods ...RequestModifierFunc) error {
+	err := d.download(url, destination, mods...)
+
+	var status statusError
+	if !ownURI || !errors.As(err, &status) || status.code != http.StatusNotFound {
+		return err
+	}
+
+	mirror := d.DependencyFallbackMirrors[url.Hostname()]
+	if mirror == "" {
+		mirror = d.DependencyFallbackMirrors["default"]
+	}
+	if mirror == "" {
+		return err
+	}
+
+	fallback := *url
+	d.applyMirror(&fallback, mirror)
+	if fallback.String() == url.String() {
+		return err
+	}
+
+	d.Logger.Bodyf("%s from fallback mirror %s, %s answered 404", color.YellowString("Downloading"), fallback.Redacted(), url.Hostname())
+	if fallbackErr := d.download(&fallback, destination); fallbackErr != nil {
+		return fmt.Errorf("%w\nunable to download from fallback mirror\n%w", err, fallbackErr)
+	}
+
+	return nil
+}
+
+// statusError is a download that the server answered with a status other than success.
+type statusError struct {
+	url  string
+	code int
+}
+
+func (e statusError) Error() string {
+	return fmt.Sprintf("could not download %s: %d", e.url, e.code)
 }
 
 func (d DependencyCache) download(url *url.URL, destination string, mods ...RequestModifierFunc) error {
@@ -414,7 +505,7 @@ func (d DependencyCache) downloadHTTP(url *url.URL, destination string, mods ...
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("could not download %s: %d", url.Redacted(), resp.StatusCode)
+		return statusError{url: url.Redacted(), code: resp.StatusCode}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
@@ -462,18 +553,23 @@ func (DependencyCache) verify(path string, expected Checksum) error {
 func (d DependencyCache) setDependencyMirror(urlD *url.URL, mirror string) {
 	if mirror != "" {
 		d.Logger.Bodyf("%s Download URIs will be overridden.", color.GreenString("Dependency mirror found."))
-		mirrorArgs := parseMirror(mirror)
-		urlOverride, err := url.ParseRequestURI(mirrorArgs["mirror"])
+		d.applyMirror(urlD, mirror)
+	}
+}
 
-		if strings.ToLower(urlOverride.Scheme) == "https" || strings.ToLower(urlOverride.Scheme) == "file" {
-			urlD.Scheme = urlOverride.Scheme
-			urlD.User = urlOverride.User
-			urlD.Path = strings.Replace(urlOverride.Path, "{originalHost}", urlD.Hostname(), 1) + strings.Replace(urlD.Path, mirrorArgs["skip-path"], "", 1)
-			urlD.Host = urlOverride.Host
-		} else {
-			d.Logger.Debugf("Dependency mirror URI is invalid: %s\n%w", mirror, err)
-			d.Logger.Bodyf("%s is ignored. Have you used one of the supported schemes https:// or file://?", color.YellowString("Invalid dependency mirror"))
-		}
+// applyMirror points urlD at the mirror. It leaves urlD as it is when the mirror is invalid.
+func (d DependencyCache) applyMirror(urlD *url.URL, mirror string) {
+	mirrorArgs := parseMirror(mirror)
+	urlOverride, err := url.ParseRequestURI(mirrorArgs["mirror"])
+
+	if strings.ToLower(urlOverride.Scheme) == "https" || strings.ToLower(urlOverride.Scheme) == "file" {
+		urlD.Scheme = urlOverride.Scheme
+		urlD.User = urlOverride.User
+		urlD.Path = strings.Replace(urlOverride.Path, "{originalHost}", urlD.Hostname(), 1) + strings.Replace(urlD.Path, mirrorArgs["skip-path"], "", 1)
+		urlD.Host = urlOverride.Host
+	} else {
+		d.Logger.Debugf("Dependency mirror URI is invalid: %s\n%w", mirror, err)
+		d.Logger.Bodyf("%s is ignored. Have you used one of the supported schemes https:// or file://?", color.YellowString("Invalid dependency mirror"))
 	}
 }
 

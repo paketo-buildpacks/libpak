@@ -167,6 +167,48 @@ func testDependencyCache(t *testing.T, context spec.G, it spec.S) {
 			})
 		})
 
+		context("dependency fallback mirror", func() {
+			it.Before(func() {
+				ctx.Buildpack.Path = t.TempDir()
+				Expect(os.WriteFile(filepath.Join(ctx.Buildpack.Path, "buildpack.toml"), []byte(`
+[[metadata.configurations]]
+name = "BP_DEPENDENCY_FALLBACK_MIRROR"
+default = "https://default-fallback.acme.com"
+
+[[metadata.configurations]]
+name = "BP_DEPENDENCY_FALLBACK_MIRROR_EXAMP__LE_COM"
+default = "https://fallback.acme.com/examp-le"
+
+[[metadata.configurations]]
+name = "BP_DEPENDENCY_FALLBACK_MIRROR_REMOVED_COM"
+default = "https://fallback.acme.com/removed"
+`), 0600)).To(Succeed())
+			})
+
+			it("uses the defaults of the buildpack configuration", func() {
+				dependencyCache, err := libpak.NewDependencyCache(ctx.Buildpack.Info.ID, ctx.Buildpack.Info.Version, ctx.Buildpack.Path, ctx.Platform.Bindings, log.NewDiscardLogger())
+				Expect(err).NotTo(HaveOccurred())
+				Expect(dependencyCache.DependencyFallbackMirrors).To(Equal(map[string]string{
+					"default":      "https://default-fallback.acme.com",
+					"examp-le.com": "https://fallback.acme.com/examp-le",
+					"removed.com":  "https://fallback.acme.com/removed",
+				}))
+				Expect(dependencyCache.DependencyMirrors).To(BeEmpty())
+			})
+
+			it("prefers environment variables, an empty one removes a default", func() {
+				t.Setenv("BP_DEPENDENCY_FALLBACK_MIRROR_EXAMP__LE_COM", "https://env-var-fallback.acme.com")
+				t.Setenv("BP_DEPENDENCY_FALLBACK_MIRROR_REMOVED_COM", "")
+
+				dependencyCache, err := libpak.NewDependencyCache(ctx.Buildpack.Info.ID, ctx.Buildpack.Info.Version, ctx.Buildpack.Path, ctx.Platform.Bindings, log.NewDiscardLogger())
+				Expect(err).NotTo(HaveOccurred())
+				Expect(dependencyCache.DependencyFallbackMirrors).To(Equal(map[string]string{
+					"default":      "https://default-fallback.acme.com",
+					"examp-le.com": "https://env-var-fallback.acme.com",
+				}))
+			})
+		})
+
 		context("dependency mirror from binding and environment variable", func() {
 			it.Before(func() {
 				t.Setenv("BP_DEPENDENCY_MIRROR_EXAMP__LE_COM", "https://examp-le.com")
@@ -456,6 +498,77 @@ func testDependencyCache(t *testing.T, context spec.G, it spec.S) {
 				Expect(err).NotTo(HaveOccurred())
 
 				Expect(io.ReadAll(a)).To(Equal([]byte("test-fixture")))
+			})
+		})
+
+		context("dependency fallback mirror", func() {
+			var fallbackServer *ghttp.Server
+
+			it.Before(func() {
+				fallbackServer = ghttp.NewTLSServer()
+				dependencyCache.DependencyFallbackMirrors = map[string]string{"127.0.0.1": fallbackServer.URL() + "/dist"}
+			})
+
+			it.After(func() {
+				fallbackServer.Close()
+			})
+
+			it("downloads from the fallback mirror when the URI answers 404", func() {
+				server.AppendHandlers(ghttp.RespondWith(http.StatusNotFound, nil))
+				fallbackServer.AppendHandlers(ghttp.CombineHandlers(
+					ghttp.VerifyRequest(http.MethodGet, "/dist/test-path", ""),
+					ghttp.RespondWith(http.StatusOK, "test-fixture"),
+				))
+
+				a, err := dependencyCache.Artifact(dependency)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(io.ReadAll(a)).To(Equal([]byte("test-fixture")))
+			})
+
+			it("does not send the request modifications to the fallback mirror", func() {
+				server.AppendHandlers(ghttp.RespondWith(http.StatusNotFound, nil))
+				fallbackServer.AppendHandlers(ghttp.CombineHandlers(
+					func(_ http.ResponseWriter, req *http.Request) {
+						Expect(req.Header.Get("Test-Key")).To(BeEmpty())
+					},
+					ghttp.RespondWith(http.StatusOK, "test-fixture"),
+				))
+
+				_, err := dependencyCache.Artifact(dependency, func(request *http.Request) (*http.Request, error) {
+					request.Header.Add("Test-Key", "test-value")
+					return request, nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			it("reports both failures when the fallback mirror fails too", func() {
+				server.AppendHandlers(ghttp.RespondWith(http.StatusNotFound, nil))
+				fallbackServer.AppendHandlers(ghttp.RespondWith(http.StatusNotFound, nil))
+
+				_, err := dependencyCache.Artifact(dependency)
+				Expect(err).To(MatchError(ContainSubstring("/test-path: 404")))
+				Expect(err).To(MatchError(ContainSubstring("unable to download from fallback mirror")))
+				Expect(err).To(MatchError(ContainSubstring("/dist/test-path: 404")))
+			})
+
+			it("is not used for a failure other than 404", func() {
+				server.AppendHandlers(ghttp.RespondWith(http.StatusInternalServerError, nil))
+
+				_, err := dependencyCache.Artifact(dependency)
+				Expect(err).To(MatchError(ContainSubstring("/test-path: 500")))
+				Expect(fallbackServer.ReceivedRequests()).To(BeEmpty())
+			})
+
+			it("is not used when a dependency mirror answers 404", func() {
+				mirrorServer := ghttp.NewTLSServer()
+				defer mirrorServer.Close()
+				mirrorServer.AppendHandlers(ghttp.RespondWith(http.StatusNotFound, nil))
+				dependencyCache.DependencyMirrors = map[string]string{"default": mirrorServer.URL()}
+
+				_, err := dependencyCache.Artifact(dependency)
+				Expect(err).To(MatchError(ContainSubstring("/test-path: 404")))
+				Expect(fallbackServer.ReceivedRequests()).To(BeEmpty())
 			})
 		})
 
