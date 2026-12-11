@@ -68,6 +68,12 @@ func testExitHandler(t *testing.T, _ spec.G, it spec.S) {
 		Expect(b).To(ContainSubstring("test-message"))
 	})
 
+	it("writes the error message as JSON when BP_LOG_FORMAT is json", func() {
+		t.Setenv("BP_LOG_FORMAT", "json")
+		handler.Error(errors.New("test-message"))
+		Expect(b).To(MatchRegexp(`^{.*"stream":"stderr","level":"error","msg":"test-message"}\n$`))
+	})
+
 	it("writes terminal error", func() {
 		handler.Error(log.IdentifiableError{Name: "test-name", Description: "test-description", Err: fmt.Errorf("test-error")})
 		Expect(b).To(ContainSubstring("\x1b[31m\x1b[0m\n\x1b[31m\x1b[1mtest-name\x1b[0m\x1b[31m test-description\x1b[0m\n\x1b[31;1m  test-error\x1b[0m\n"))
