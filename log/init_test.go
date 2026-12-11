@@ -26,7 +26,10 @@ import (
 func TestUnit(t *testing.T) {
 	suite := spec.New("libpak/log", spec.Report(report.Terminal{}))
 	suite("Logger", testLogger)
+	suite("JSONLogger", testJSONLogger)
 	suite("Formatter", testFormatter)
 	suite("Writer", testWriter)
+	suite("Entry", testEntry)
+	suite("Format", testFormat)
 	suite.Run(t)
 }
