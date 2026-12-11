@@ -100,6 +100,7 @@ type jsonWriter struct {
 	out      io.Writer
 	level    string
 	metadata *logMetadata
+	partial  string // start of a line whose end has not been written yet
 }
 
 func newJSONWriter(out io.Writer, level string, metadata *logMetadata) *jsonWriter {
@@ -110,7 +111,11 @@ func newJSONWriter(out io.Writer, level string, metadata *logMetadata) *jsonWrit
 // writer. ANSI escape sequences are stripped so msg fields hold readable text only. The return
 // value follows io.Writer conventions, reporting success for the input consumed.
 func (w *jsonWriter) Write(p []byte) (int, error) {
-	for line := range strings.SplitSeq(strings.TrimRight(string(p), "\n"), "\n") {
+	data := w.partial + string(p)
+	end := strings.LastIndex(data, "\n") + 1
+	w.partial = data[end:]
+
+	for line := range strings.SplitSeq(strings.TrimRight(data[:end], "\n"), "\n") {
 		line = stripANSI(line)
 		if line == "" {
 			continue

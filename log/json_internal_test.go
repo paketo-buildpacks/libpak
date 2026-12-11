@@ -98,6 +98,25 @@ func TestJSONWriterHonoursIoWriterContract(t *testing.T) {
 	}
 }
 
+func TestJSONWriterJoinsLineWrittenInChunks(t *testing.T) {
+	buf := &bytes.Buffer{}
+	w := newJSONWriter(buf, "info", &logMetadata{source: "s", stream: "st"})
+
+	for _, chunk := range []string{"\x1b[3", "1mfirst ha", "lf\x1b[0m\nsecond"} {
+		if n, err := w.Write([]byte(chunk)); err != nil || n != len(chunk) {
+			t.Fatalf("Write(%q) = %d, %v", chunk, n, err)
+		}
+	}
+
+	var entry Entry
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatalf("expected exactly one JSON entry, got %q: %v", buf.String(), err)
+	}
+	if entry.Msg != "first half" {
+		t.Errorf("Msg = %q, want %q", entry.Msg, "first half")
+	}
+}
+
 func TestJSONWriterSkipsBlankPayloadWithoutError(t *testing.T) {
 	buf := &bytes.Buffer{}
 	w := newJSONWriter(buf, "info", &logMetadata{source: "s", stream: "st"})
