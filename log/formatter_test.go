@@ -33,6 +33,10 @@ func testFormatter(t *testing.T, context spec.G, it spec.S) {
 	)
 
 	context("FormatIdentity", func() {
+		it.Before(func() {
+			t.Setenv("NO_COLOR", "")
+		})
+
 		it("it formats name", func() {
 			Expect(log.FormatIdentity("test-name", "")).
 				To(Equal(color.New(color.Bold).Sprint("test-name")))
@@ -41,6 +45,17 @@ func testFormatter(t *testing.T, context spec.G, it spec.S) {
 		it("formats name and description", func() {
 			Expect(log.FormatIdentity("test-name", "test-description")).
 				To(Equal(fmt.Sprintf("%s test-description", color.New(color.Bold).Sprint("test-name"))))
+		})
+
+		context("with NO_COLOR", func() {
+			it.Before(func() {
+				t.Setenv("NO_COLOR", "1")
+			})
+
+			it("does not decorate name", func() {
+				Expect(log.FormatIdentity("test-name", "test-description")).
+					To(Equal("test-name test-description"))
+			})
 		})
 	})
 }

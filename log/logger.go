@@ -26,11 +26,6 @@ import (
 	"github.com/heroku/color"
 )
 
-// TODO: Remove once TTY support is in place
-func init() {
-	color.Enabled()
-}
-
 type Logger interface {
 	log.Logger
 
@@ -68,6 +63,7 @@ type PaketoLogger struct {
 	terminalBody   io.Writer
 	terminalHeader io.Writer
 	title          io.Writer
+	noColor        bool
 }
 
 // NewDiscardLogger creates a new instance of PaketoLogger that discards all log messages. Useful in testing.
@@ -92,6 +88,36 @@ func NewPaketoLogger(writer io.Writer) PaketoLogger {
 // Option is a function for configuring a Logger instance.
 type Option func(logger PaketoLogger) PaketoLogger
 
+// WithNoColor disables color and indentation for the logger's output. Unlike
+// color.Disable, it only affects this logger and leaves the global setting unchanged.
+func WithNoColor() Option {
+	return func(l PaketoLogger) PaketoLogger {
+		l.noColor = true
+		l.debug = withNoColorWriter(l.debug)
+		l.body = withNoColorWriter(l.body)
+		l.header = withNoColorWriter(l.header)
+		l.terminalBody = withNoColorWriter(l.terminalBody)
+		l.terminalHeader = withNoColorWriter(l.terminalHeader)
+		l.title = withNoColorWriter(l.title)
+		return l
+	}
+}
+
+func withNoColorWriter(writer io.Writer) io.Writer {
+	if w, ok := writer.(*Writer); ok {
+		w.noColor = true
+	}
+	return writer
+}
+
+// noColorRequested reports whether color output is disabled via $NO_COLOR.
+// Per https://no-color.org, a non-empty value disables color.
+func noColorRequested() bool {
+	return os.Getenv("NO_COLOR") != ""
+}
+
+// NewPaketoLoggerWithOptions creates a new instance of PaketoLogger. It configures debug logging if $BP_DEBUG is set
+// and disables color if $NO_COLOR is set to a non-empty value.
 func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogger {
 	var debugWriter io.Writer
 	if strings.ToLower(os.Getenv("BP_LOG_LEVEL")) == "debug" || os.Getenv("BP_DEBUG") != "" {
@@ -106,6 +132,10 @@ func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogge
 		terminalBody:   NewWriter(writer, WithAttributes(color.FgRed, color.Bold), WithIndent(1)),
 		terminalHeader: NewWriter(writer, WithAttributes(color.FgRed)),
 		title:          NewWriter(writer, WithAttributes(color.FgBlue)),
+	}
+
+	if noColorRequested() {
+		options = append(options, WithNoColor())
 	}
 
 	for _, option := range options {
@@ -225,7 +255,7 @@ func (l PaketoLogger) TerminalError(err IdentifiableError) {
 		return
 	}
 
-	l.printf(l.terminalHeader, "\n%s", FormatIdentity(err.Name, err.Description))
+	l.printf(l.terminalHeader, "\n%s", formatIdentity(l.noColor, err.Name, err.Description))
 	l.print(l.terminalBody, err.Err)
 }
 
@@ -244,8 +274,12 @@ func (l PaketoLogger) Title(name string, version string, homepage string) {
 		return
 	}
 
-	l.printf(l.title, "\n%s", FormatIdentity(name, version))
-	l.Header(color.New(color.FgBlue, color.Faint, color.Italic).Sprint(homepage))
+	l.printf(l.title, "\n%s", formatIdentity(l.noColor, name, version))
+	if l.noColor {
+		l.Header(homepage)
+	} else {
+		l.Header(color.New(color.FgBlue, color.Faint, color.Italic).Sprint(homepage))
+	}
 }
 
 func (l PaketoLogger) Titlef(format string, a ...interface{}) {

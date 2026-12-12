@@ -22,6 +22,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/heroku/color"
 	. "github.com/onsi/gomega"
 	"github.com/sclevine/spec"
 
@@ -37,6 +38,7 @@ func testLogger(t *testing.T, context spec.G, it spec.S) {
 	)
 
 	it.Before(func() {
+		t.Setenv("NO_COLOR", "")
 		b = bytes.NewBuffer(nil)
 	})
 
@@ -193,6 +195,89 @@ func testLogger(t *testing.T, context spec.G, it spec.S) {
 
 		it("indicates that title is enabled", func() {
 			Expect(l.IsTitleEnabled()).To(BeTrue())
+		})
+	})
+
+	context("with no color", func() {
+		it.Before(func() {
+			t.Setenv("BP_LOG_LEVEL", "debug")
+			l = log.NewPaketoLoggerWithOptions(b, log.WithNoColor())
+		})
+
+		it("writes body log without styling", func() {
+			l.Body("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("writes body formatted log without styling", func() {
+			l.Bodyf("test-%s\ntest-%s", "message-1", "message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("writes header log without indentation", func() {
+			l.Header("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("writes debug log without styling", func() {
+			l.Debug("test-message")
+			Expect(b.String()).To(Equal("test-message\n"))
+		})
+
+		it("writes terminal error without styling", func() {
+			l.TerminalError(log.IdentifiableError{Name: "test-name", Description: "test-description", Err: fmt.Errorf("test-error")})
+			Expect(b.String()).To(Equal("\ntest-name test-description\ntest-error\n"))
+		})
+
+		it("writes title log without styling", func() {
+			l.Title("test-name", "test-version", "test-homepage")
+			Expect(b.String()).To(Equal("\ntest-name test-version\ntest-homepage\n"))
+		})
+
+		it("does not change the global color setting", func() {
+			Expect(color.Enabled()).To(BeTrue())
+		})
+	})
+
+	context("with NO_COLOR", func() {
+		it.Before(func() {
+			t.Setenv("NO_COLOR", "1")
+			l = log.NewPaketoLogger(b)
+		})
+
+		it("writes body log without styling", func() {
+			l.Body("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("writes header log without indentation", func() {
+			l.Header("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("does not change the global color setting", func() {
+			Expect(color.Enabled()).To(BeTrue())
+		})
+	})
+
+	context("with color disabled globally", func() {
+		it.Before(func() {
+			color.Disable(true)
+			l = log.NewPaketoLogger(b)
+		})
+
+		it.After(func() {
+			color.Disable(false)
+		})
+
+		it("writes body log without styling", func() {
+			l.Body("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("writes header log without indentation", func() {
+			l.Header("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
 		})
 	})
 }
