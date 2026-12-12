@@ -36,6 +36,7 @@ type Writer struct {
 	code         string
 	color        *color.Color
 	indent       int
+	noColor      bool
 	shouldIndent bool
 	writer       io.Writer
 }
@@ -70,16 +71,20 @@ func (w *Writer) Write(b []byte) (int, error) {
 
 	lines := bytes.Split(b, newline)
 
+	colorEnabled := !w.noColor && color.Enabled()
+
 	var indentedLines [][]byte
 	for i, line := range lines {
 		if w.shouldIndent || i > 0 {
-			for i := 0; i < w.indent; i++ {
-				line = append([]byte("  "), line...)
+			if colorEnabled {
+				for i := 0; i < w.indent; i++ {
+					line = append([]byte("  "), line...)
+				}
 			}
 			w.shouldIndent = false
 		}
 
-		if w.color != nil {
+		if w.color != nil && colorEnabled {
 			s := string(line)
 			s = strings.ReplaceAll(s, colorReset, colorReset+w.code)
 			line = []byte(w.color.Sprint(s))

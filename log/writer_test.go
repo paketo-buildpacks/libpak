@@ -135,6 +135,32 @@ func testWriter(t *testing.T, context spec.G, it spec.S) {
 					Expect(buffer.String()).To(Equal("\x1b[35msome-%\x1b[0m"))
 				})
 			})
+
+			context("when color is disabled", func() {
+				it.Before(func() {
+					color.Disable(true)
+				})
+
+				it.After(func() {
+					color.Disable(false)
+				})
+
+				it("does not indent", func() {
+					writer = log.NewWriter(buffer, log.WithIndent(2))
+
+					_, err := writer.Write([]byte("some-text\nother-text"))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(buffer.String()).To(Equal("some-text\nother-text"))
+				})
+
+				it("does not apply color codes", func() {
+					writer = log.NewWriter(buffer, log.WithAttributes(color.FgBlue), log.WithIndent(2))
+
+					_, err := writer.Write([]byte("some-text"))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(buffer.String()).To(Equal("some-text"))
+				})
+			})
 		})
 	})
 }
