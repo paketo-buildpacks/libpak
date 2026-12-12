@@ -24,7 +24,7 @@ import (
 
 // FormatIdentity formats a name and an optional description in the form '<b>name</b>[ description]'.
 func FormatIdentity(name string, description string) string {
-	return formatIdentity(false, name, description)
+	return formatIdentity(noColorRequested(), name, description)
 }
 
 func formatIdentity(noColor bool, name string, description string) string {

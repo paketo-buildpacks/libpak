@@ -43,7 +43,7 @@ type Writer struct {
 
 // NewWriter creates a instance that wraps another writer.
 func NewWriter(writer io.Writer, options ...WriterOption) *Writer {
-	w := Writer{writer: writer, shouldIndent: true}
+	w := Writer{writer: writer, shouldIndent: true, noColor: noColorRequested()}
 	for _, option := range options {
 		w = option(w)
 	}

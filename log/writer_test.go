@@ -39,6 +39,7 @@ func testWriter(t *testing.T, context spec.G, it spec.S) {
 		)
 
 		it.Before(func() {
+			t.Setenv("NO_COLOR", "")
 			buffer = bytes.NewBuffer(nil)
 			writer = log.NewWriter(buffer)
 		})
@@ -159,6 +160,20 @@ func testWriter(t *testing.T, context spec.G, it spec.S) {
 					_, err := writer.Write([]byte("some-text"))
 					Expect(err).NotTo(HaveOccurred())
 					Expect(buffer.String()).To(Equal("some-text"))
+				})
+			})
+
+			context("when NO_COLOR is set", func() {
+				it.Before(func() {
+					t.Setenv("NO_COLOR", "1")
+				})
+
+				it("does not indent or apply color codes", func() {
+					writer = log.NewWriter(buffer, log.WithAttributes(color.FgBlue), log.WithIndent(2))
+
+					_, err := writer.Write([]byte("some-text\nother-text"))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(buffer.String()).To(Equal("some-text\nother-text"))
 				})
 			})
 		})

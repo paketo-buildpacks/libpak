@@ -110,6 +110,14 @@ func withNoColorWriter(writer io.Writer) io.Writer {
 	return writer
 }
 
+// noColorRequested reports whether color output is disabled via $NO_COLOR.
+// Per https://no-color.org, a non-empty value disables color.
+func noColorRequested() bool {
+	return os.Getenv("NO_COLOR") != ""
+}
+
+// NewPaketoLoggerWithOptions creates a new instance of PaketoLogger. It configures debug logging if $BP_DEBUG is set
+// and disables color if $NO_COLOR is set to a non-empty value.
 func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogger {
 	var debugWriter io.Writer
 	if strings.ToLower(os.Getenv("BP_LOG_LEVEL")) == "debug" || os.Getenv("BP_DEBUG") != "" {
@@ -124,6 +132,10 @@ func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogge
 		terminalBody:   NewWriter(writer, WithAttributes(color.FgRed, color.Bold), WithIndent(1)),
 		terminalHeader: NewWriter(writer, WithAttributes(color.FgRed)),
 		title:          NewWriter(writer, WithAttributes(color.FgBlue)),
+	}
+
+	if noColorRequested() {
+		options = append(options, WithNoColor())
 	}
 
 	for _, option := range options {

@@ -38,6 +38,7 @@ func testLogger(t *testing.T, context spec.G, it spec.S) {
 	)
 
 	it.Before(func() {
+		t.Setenv("NO_COLOR", "")
 		b = bytes.NewBuffer(nil)
 	})
 
@@ -231,6 +232,27 @@ func testLogger(t *testing.T, context spec.G, it spec.S) {
 		it("writes title log without styling", func() {
 			l.Title("test-name", "test-version", "test-homepage")
 			Expect(b.String()).To(Equal("\ntest-name test-version\ntest-homepage\n"))
+		})
+
+		it("does not change the global color setting", func() {
+			Expect(color.Enabled()).To(BeTrue())
+		})
+	})
+
+	context("with NO_COLOR", func() {
+		it.Before(func() {
+			t.Setenv("NO_COLOR", "1")
+			l = log.NewPaketoLogger(b)
+		})
+
+		it("writes body log without styling", func() {
+			l.Body("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
+		})
+
+		it("writes header log without indentation", func() {
+			l.Header("test-message-1\ntest-message-2")
+			Expect(b.String()).To(Equal("test-message-1\ntest-message-2\n"))
 		})
 
 		it("does not change the global color setting", func() {
