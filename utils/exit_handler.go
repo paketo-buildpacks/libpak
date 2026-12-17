@@ -87,6 +87,9 @@ func NewExitHandler(options ...ExitHandlerOption) ExitHandler {
 func (e ExitHandler) Error(err error) {
 	if i, ok := err.(log.IdentifiableError); ok {
 		e.logger.TerminalError(i)
+	} else if log.CurrentFormat() == log.JSON {
+		l := log.NewPaketoLoggerWithOptions(e.writer, log.WithStream("stderr"))
+		_, _ = fmt.Fprintln(l.TerminalErrorWriter(), err)
 	} else {
 		_, _ = fmt.Fprintln(e.writer, err)
 	}
