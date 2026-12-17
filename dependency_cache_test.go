@@ -531,6 +531,45 @@ func testDependencyCache(t *testing.T, context spec.G, it spec.S) {
 				Expect(io.ReadAll(a)).To(Equal([]byte("test-fixture")))
 			})
 
+			it("downloads from a mirror whose user name holds an encoded slash", func() {
+				mirrorURL, err := url.Parse(mirrorServer.URL())
+				Expect(err).NotTo(HaveOccurred())
+
+				for _, slash := range []string{"%2F", "%252F"} {
+					mirrorServer.AppendHandlers(ghttp.CombineHandlers(
+						ghttp.VerifyBasicAuth("pre/user", "pass"),
+						ghttp.VerifyRequest(http.MethodGet, "/remote/test-path", ""),
+						ghttp.RespondWith(http.StatusOK, "test-fixture"),
+					))
+
+					dependencyCache.DependencyMirrors["127.0.0.1"] = mirrorURL.Scheme + "://pre" + slash + "user:pass@" + mirrorURL.Host + "/remote"
+					a, err := dependencyCache.Artifact(dependency)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(io.ReadAll(a)).To(Equal([]byte("test-fixture")))
+					Expect(os.RemoveAll(downloadPath)).To(Succeed())
+				}
+			})
+
+			it("does not log the credentials of an ignored mirror", func() {
+				t.Setenv("BP_LOG_LEVEL", "debug")
+				buffer := bytes.NewBuffer(nil)
+				dependencyCache.Logger = log.NewPaketoLogger(buffer)
+
+				for _, mirror := range []string{"http://user:s3cret@mirror.example/remote", "https://user:s3cret@mirror.example:port/remote"} {
+					server.AppendHandlers(ghttp.RespondWith(http.StatusOK, "test-fixture"))
+
+					dependencyCache.DependencyMirrors["127.0.0.1"] = mirror
+					a, err := dependencyCache.Artifact(dependency)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(io.ReadAll(a)).To(Equal([]byte("test-fixture")))
+					Expect(os.RemoveAll(downloadPath)).To(Succeed())
+				}
+				Expect(buffer.String()).To(ContainSubstring("Dependency mirror URI is invalid"))
+				Expect(buffer.String()).NotTo(ContainSubstring("s3cret"))
+			})
+
 			it("respects skip-path argument without mirror= key", func() {
 				mirrorURL, err := url.Parse(mirrorServer.URL())
 				Expect(err).NotTo(HaveOccurred())

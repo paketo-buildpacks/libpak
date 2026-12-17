@@ -19,6 +19,7 @@ package libpak
 import (
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -467,8 +468,15 @@ func (d DependencyCache) setDependencyMirror(urlD *url.URL, mirror string, mods 
 		d.Logger.Bodyf("%s Download URIs will be overridden.", color.GreenString("Dependency mirror found."))
 		mirrorArgs := parseMirror(mirror)
 		urlOverride, err := url.ParseRequestURI(mirrorArgs["mirror"])
+		// The mirror may also be URL-encoded as a whole, so decode it once more unless that moves the host,
+		// as an encoded "/" in the user name does, which would put the credentials in the path.
+		if decoded, e := url.PathUnescape(mirrorArgs["mirror"]); e == nil {
+			if legacy, e := url.ParseRequestURI(decoded); e == nil && (err != nil || legacy.Host == urlOverride.Host) {
+				urlOverride, err = legacy, nil
+			}
+		}
 		if err != nil {
-			d.Logger.Debugf("Dependency mirror URI is invalid\n%w", err)
+			d.Logger.Debugf("Dependency mirror URI is invalid\n%s", errors.Unwrap(err))
 			d.Logger.Bodyf("%s is ignored.", color.YellowString("Invalid dependency mirror"))
 			return mods, nil
 		}
@@ -498,7 +506,7 @@ func (d DependencyCache) setDependencyMirror(urlD *url.URL, mirror string, mods 
 				return request, nil
 			}}, mods...), nil
 		} else {
-			d.Logger.Debugf("Dependency mirror URI is invalid: %s\n%w", mirror, err)
+			d.Logger.Debugf("Dependency mirror URI is invalid: %s", urlOverride.Redacted())
 			d.Logger.Bodyf("%s is ignored. Have you used one of the supported schemes https:// or file://?", color.YellowString("Invalid dependency mirror"))
 		}
 	}
@@ -527,13 +535,8 @@ func parseMirror(mirror string) map[string]string {
 		}
 	}
 
-	// Unescape mirror arguments to support URL-encoded strings.
-	// Note that ParseRequestURI decodes again, so e.g. user credentials in the URL might need to be encoded twice.
-	tmp, err := url.PathUnescape(mirrorArgs["mirror"])
-	if err == nil {
-		mirrorArgs["mirror"] = tmp
-	}
-	tmp, err = url.PathUnescape(mirrorArgs["skip-path"])
+	// Unescape mirror arguments to support URL-encoded strings; the mirror itself is decoded when parsed.
+	tmp, err := url.PathUnescape(mirrorArgs["skip-path"])
 	if err == nil {
 		mirrorArgs["skip-path"] = tmp
 	}
