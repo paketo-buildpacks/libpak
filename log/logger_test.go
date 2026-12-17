@@ -373,7 +373,7 @@ func testJSONLogger(t *testing.T, context spec.G, it spec.S) {
 			l.Info("test message")
 
 			var entry log.Entry
-			err := json.Unmarshal([]byte(b.String()), &entry)
+			err := json.Unmarshal(b.Bytes(), &entry)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry.Source).To(Equal("jvm-vendors"))
 		})
@@ -433,7 +433,7 @@ func testJSONLogger(t *testing.T, context spec.G, it spec.S) {
 			l.Info("test message")
 
 			var entry log.Entry
-			err := json.Unmarshal([]byte(b.String()), &entry)
+			err := json.Unmarshal(b.Bytes(), &entry)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry.Stream).To(Equal("stderr"))
 		})
