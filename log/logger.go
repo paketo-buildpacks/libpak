@@ -26,11 +26,6 @@ import (
 	"github.com/heroku/color"
 )
 
-// TODO: Remove once TTY support is in place
-func init() {
-	color.Enabled()
-}
-
 type Logger interface {
 	log.Logger
 
@@ -43,6 +38,11 @@ type Logger interface {
 	Headerf(format string, a ...interface{})
 	HeaderWriter() io.Writer
 	IsHeaderEnabled() bool
+
+	Info(a ...interface{})
+	Infof(format string, a ...interface{})
+	InfoWriter() io.Writer
+	IsInfoEnabled() bool
 
 	TerminalError(err IdentifiableError)
 	TerminalErrorWriter() io.Writer
@@ -59,9 +59,12 @@ type PaketoLogger struct {
 	debug          io.Writer
 	body           io.Writer
 	header         io.Writer
+	info           io.Writer
 	terminalBody   io.Writer
 	terminalHeader io.Writer
 	title          io.Writer
+	noColor        bool
+	metadata       *logMetadata
 }
 
 // NewDiscardLogger creates a new instance of PaketoLogger that discards all log messages. Useful in testing.
@@ -70,6 +73,7 @@ func NewDiscardLogger() PaketoLogger {
 		debug:          io.Discard,
 		body:           io.Discard,
 		header:         io.Discard,
+		info:           io.Discard,
 		terminalBody:   io.Discard,
 		terminalHeader: io.Discard,
 		title:          io.Discard,
@@ -85,19 +89,98 @@ func NewPaketoLogger(writer io.Writer) PaketoLogger {
 // Option is a function for configuring a Logger instance.
 type Option func(logger PaketoLogger) PaketoLogger
 
+// WithNoColor disables color and indentation for the logger's output. Unlike
+// color.Disable, it only affects this logger and leaves the global setting unchanged.
+func WithNoColor() Option {
+	return func(l PaketoLogger) PaketoLogger {
+		l.noColor = true
+		l.debug = withNoColorWriter(l.debug)
+		l.body = withNoColorWriter(l.body)
+		l.header = withNoColorWriter(l.header)
+		l.terminalBody = withNoColorWriter(l.terminalBody)
+		l.terminalHeader = withNoColorWriter(l.terminalHeader)
+		l.title = withNoColorWriter(l.title)
+		return l
+	}
+}
+
+func withNoColorWriter(writer io.Writer) io.Writer {
+	if w, ok := writer.(*Writer); ok {
+		w.noColor = true
+	}
+	return writer
+}
+
+// noColorRequested reports whether color output is disabled via $NO_COLOR.
+// Per https://no-color.org, a non-empty value disables color.
+func noColorRequested() bool {
+	return os.Getenv("NO_COLOR") != ""
+}
+
+// WithSource overrides the source identifier recorded on structured JSON log entries. It has no
+// effect on plain text rendering.
+func WithSource(source string) Option {
+	return func(l PaketoLogger) PaketoLogger {
+		if l.metadata != nil {
+			l.metadata.source = source
+		}
+		return l
+	}
+}
+
+// WithStream overrides the stream identifier recorded on structured JSON log entries. It has no
+// effect on plain text rendering.
+func WithStream(stream string) Option {
+	return func(l PaketoLogger) PaketoLogger {
+		if l.metadata != nil {
+			l.metadata.stream = stream
+		}
+		return l
+	}
+}
+
+// NewPaketoLoggerWithOptions creates a new instance of PaketoLogger. It configures debug logging if $BP_DEBUG is set
+// and disables color if $NO_COLOR is set to a non-empty value.
 func NewPaketoLoggerWithOptions(writer io.Writer, options ...Option) PaketoLogger {
-	var debugWriter io.Writer
-	if strings.ToLower(os.Getenv("BP_LOG_LEVEL")) == "debug" || os.Getenv("BP_DEBUG") != "" {
-		debugWriter = NewWriter(writer, WithAttributes(color.BgCyan))
+	metadata := &logMetadata{source: "buildpack", stream: "stdout"}
+	debugEnabled := strings.ToLower(os.Getenv("BP_LOG_LEVEL")) == "debug" || os.Getenv("BP_DEBUG") != ""
+
+	l := PaketoLogger{metadata: metadata}
+
+	// The output format is decided exactly once here, by building only the writer chain the
+	// selected format needs, so writers for the other format are never allocated. The logging
+	// methods themselves stay fully format-agnostic and plain-mode behavior is byte-for-byte
+	// unchanged. Levels map onto the writers used in plain mode: everything informational shares
+	// the info encoder, terminal errors get the error encoder, and the debug encoder exists only
+	// when debug logging is enabled.
+	if CurrentFormat() == JSON {
+		info := newJSONWriter(writer, "info", metadata)
+		warn := newJSONWriter(writer, "error", metadata)
+
+		l.body = info
+		l.header = info
+		l.info = info
+		l.title = info
+		l.terminalBody = warn
+		l.terminalHeader = warn
+
+		if debugEnabled {
+			l.debug = newJSONWriter(writer, "debug", metadata)
+		}
+	} else {
+		if debugEnabled {
+			l.debug = NewWriter(writer, WithAttributes(color.BgCyan))
+		}
+		l.body = NewWriter(writer, WithAttributes(color.Faint), WithIndent(2))
+		l.header = NewWriter(writer, WithIndent(1))
+		l.info = writer
+		l.terminalBody = NewWriter(writer, WithAttributes(color.FgRed, color.Bold), WithIndent(1))
+		l.terminalHeader = NewWriter(writer, WithAttributes(color.FgRed))
+		l.title = NewWriter(writer, WithAttributes(color.FgBlue))
 	}
 
-	l := PaketoLogger{
-		debug:          debugWriter,
-		body:           NewWriter(writer, WithAttributes(color.Faint), WithIndent(2)),
-		header:         NewWriter(writer, WithIndent(1)),
-		terminalBody:   NewWriter(writer, WithAttributes(color.FgRed, color.Bold), WithIndent(1)),
-		terminalHeader: NewWriter(writer, WithAttributes(color.FgRed)),
-		title:          NewWriter(writer, WithAttributes(color.FgBlue)),
+	if noColorRequested() {
+		options = append(options, WithNoColor())
 	}
 
 	for _, option := range options {
@@ -165,6 +248,36 @@ func (l PaketoLogger) IsHeaderEnabled() bool {
 	return l.header != nil
 }
 
+// Info formats using the default formats for its operands and logs a message to the configured info writer, without
+// color or indentation. Spaces are added between operands when neither is a string.
+func (l PaketoLogger) Info(a ...interface{}) {
+	if !l.IsInfoEnabled() {
+		return
+	}
+
+	l.print(l.info, a...)
+}
+
+// Infof formats according to a format specifier and logs a message to the configured info writer, without color or
+// indentation.
+func (l PaketoLogger) Infof(format string, a ...interface{}) {
+	if !l.IsInfoEnabled() {
+		return
+	}
+
+	l.printf(l.info, format, a...)
+}
+
+// InfoWriter returns the configured info writer.
+func (l PaketoLogger) InfoWriter() io.Writer {
+	return l.info
+}
+
+// IsInfoEnabled indicates whether info logging is enabled.
+func (l PaketoLogger) IsInfoEnabled() bool {
+	return l.info != nil
+}
+
 // IdentifiableError is an error associated with an Identifiable for logging purposes.
 type IdentifiableError struct {
 	// Name is the name of the identified object.
@@ -187,7 +300,7 @@ func (l PaketoLogger) TerminalError(err IdentifiableError) {
 		return
 	}
 
-	l.printf(l.terminalHeader, "\n%s", FormatIdentity(err.Name, err.Description))
+	l.printf(l.terminalHeader, "\n%s", formatIdentity(l.noColor, err.Name, err.Description))
 	l.print(l.terminalBody, err.Err)
 }
 
@@ -206,8 +319,12 @@ func (l PaketoLogger) Title(name string, version string, homepage string) {
 		return
 	}
 
-	l.printf(l.title, "\n%s", FormatIdentity(name, version))
-	l.Header(color.New(color.FgBlue, color.Faint, color.Italic).Sprint(homepage))
+	l.printf(l.title, "\n%s", formatIdentity(l.noColor, name, version))
+	if l.noColor {
+		l.Header(homepage)
+	} else {
+		l.Header(color.New(color.FgBlue, color.Faint, color.Italic).Sprint(homepage))
+	}
 }
 
 func (l PaketoLogger) Titlef(format string, a ...interface{}) {
