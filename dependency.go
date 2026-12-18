@@ -206,5 +206,5 @@ func archFromSystem() string {
 		archFromEnv = runtime.GOARCH
 	}
 
-	return archFromEnv
+	return strings.TrimSpace(archFromEnv)
 }
