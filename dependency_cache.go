@@ -19,6 +19,7 @@ package libpak
 import (
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -256,7 +257,10 @@ func (d *DependencyCache) Artifact(dependency BuildModuleDependency, mods ...Req
 		d.Logger.Bodyf("Both dependency mirror and bindings are present. %s Please remove dependency map bindings if you wish to use the mirror.",
 			color.YellowString("Mirror is being ignored."))
 	} else {
-		d.setDependencyMirror(urlP, mirror)
+		mods, err = d.setDependencyMirror(urlP, mirror, mods)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if checksum == "" {
@@ -459,29 +463,62 @@ func (DependencyCache) verify(path string, expected Checksum) error {
 	return nil
 }
 
-func (d DependencyCache) setDependencyMirror(urlD *url.URL, mirror string) {
+func (d DependencyCache) setDependencyMirror(urlD *url.URL, mirror string, mods []RequestModifierFunc) ([]RequestModifierFunc, error) {
 	if mirror != "" {
 		d.Logger.Bodyf("%s Download URIs will be overridden.", color.GreenString("Dependency mirror found."))
 		mirrorArgs := parseMirror(mirror)
 		urlOverride, err := url.ParseRequestURI(mirrorArgs["mirror"])
+		// The mirror may also be URL-encoded as a whole, so decode it once more unless that moves the host,
+		// as an encoded "/" in the user name does, which would put the credentials in the path.
+		if decoded, e := url.PathUnescape(mirrorArgs["mirror"]); e == nil {
+			if legacy, e := url.ParseRequestURI(decoded); e == nil && (err != nil || legacy.Host == urlOverride.Host) {
+				urlOverride, err = legacy, nil
+			}
+		}
+		if err != nil {
+			d.Logger.Debugf("Dependency mirror URI is invalid\n%s", errors.Unwrap(err))
+			d.Logger.Bodyf("%s is ignored.", color.YellowString("Invalid dependency mirror"))
+			return mods, nil
+		}
 
-		if err == nil && (strings.ToLower(urlOverride.Scheme) == "https" || strings.ToLower(urlOverride.Scheme) == "file") {
+		if strings.ToLower(urlOverride.Scheme) == "https" || strings.ToLower(urlOverride.Scheme) == "file" {
 			urlD.Scheme = urlOverride.Scheme
 			urlD.User = urlOverride.User
 			urlD.Path = strings.Replace(urlOverride.Path, "{originalHost}", urlD.Hostname(), 1) + strings.Replace(urlD.Path, mirrorArgs["skip-path"], "", 1)
 			urlD.Host = urlOverride.Host
+
+			if strings.ToLower(urlOverride.Scheme) == "file" {
+				return mods, nil
+			}
+
+			authHeaderEnv := mirrorArgs["auth-header-env"]
+			if authHeaderEnv == "" {
+				return mods, nil
+			}
+			authHeader, ok := os.LookupEnv(authHeaderEnv)
+			if !ok || authHeader == "" {
+				return nil, fmt.Errorf("dependency mirror auth-header-env references environment variable %q which is not set or empty", authHeaderEnv)
+			}
+
+			// prepended so that caller-provided modifiers can still override it.
+			return append([]RequestModifierFunc{func(request *http.Request) (*http.Request, error) {
+				request.Header.Set("Authorization", authHeader)
+				return request, nil
+			}}, mods...), nil
 		} else {
-			d.Logger.Debugf("Dependency mirror URI is invalid: %s\n%s", mirror, err)
+			d.Logger.Debugf("Dependency mirror URI is invalid: %s", urlOverride.Redacted())
 			d.Logger.Bodyf("%s is ignored. Have you used one of the supported schemes https:// or file://?", color.YellowString("Invalid dependency mirror"))
 		}
 	}
+	return mods, nil
 }
 
 // Parses a raw mirror string into a map of arguments.
 func parseMirror(mirror string) map[string]string {
 	mirrorArgs := map[string]string{
-		"mirror":    mirror,
-		"skip-path": "",
+		"mirror":          mirror,
+		"skip-path":       "",
+		"auth-header-env": "",
 	}
 
 	// Split mirror string at commas and extract specified arguments.
@@ -498,14 +535,14 @@ func parseMirror(mirror string) map[string]string {
 		}
 	}
 
-	// Unescape mirror arguments to support URL-encoded strings.
-	tmp, err := url.PathUnescape(mirrorArgs["mirror"])
-	if err == nil {
-		mirrorArgs["mirror"] = tmp
-	}
-	tmp, err = url.PathUnescape(mirrorArgs["skip-path"])
+	// Unescape mirror arguments to support URL-encoded strings; the mirror itself is decoded when parsed.
+	tmp, err := url.PathUnescape(mirrorArgs["skip-path"])
 	if err == nil {
 		mirrorArgs["skip-path"] = tmp
+	}
+	tmp, err = url.PathUnescape(mirrorArgs["auth-header-env"])
+	if err == nil {
+		mirrorArgs["auth-header-env"] = tmp
 	}
 
 	return mirrorArgs
