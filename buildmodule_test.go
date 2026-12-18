@@ -422,6 +422,34 @@ func testBuildpack(t *testing.T, context spec.G, it spec.S) {
 					PURLS:    []string{"pkg:generic/bellsoft-jdk@8.0.382"},
 				}))
 			})
+			it("filters by arch when BP_ARCH carries surrounding whitespace", func() {
+				resolver.Dependencies = []libpak.BuildModuleDependency{
+					{
+						ID:       "test-id-1",
+						Name:     "test-name",
+						Version:  "1.0",
+						URI:      "test-uri-arm64",
+						Checksum: "sha256:test-sha256",
+						Stacks:   []string{"test-stack-1", "test-stack-2"},
+						Arch:     "arm64",
+						PURLS:    []string{"pkg:generic/bellsoft-jdk@8.0.382"},
+					},
+				}
+				resolver.StackID = "test-stack-1"
+
+				t.Setenv("BP_ARCH", " arm64\n")
+
+				Expect(resolver.Resolve("test-id-1", "1.0")).To(Equal(libpak.BuildModuleDependency{
+					ID:       "test-id-1",
+					Name:     "test-name",
+					Version:  "1.0",
+					URI:      "test-uri-arm64",
+					Checksum: "sha256:test-sha256",
+					Stacks:   []string{"test-stack-1", "test-stack-2"},
+					Arch:     "arm64",
+					PURLS:    []string{"pkg:generic/bellsoft-jdk@8.0.382"},
+				}))
+			})
 
 			it("filters by arch where arch should match any", func() {
 				resolver.Dependencies = []libpak.BuildModuleDependency{
