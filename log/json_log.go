@@ -67,10 +67,10 @@ func (f Format) String() string {
 	}
 }
 
-// ParseFormat maps a raw configuration value to a Format. Matching is case-insensitive
-// and unknown values fall back to Plain.
+// ParseFormat maps a raw configuration value to a Format. Matching is case-insensitive,
+// surrounding whitespace is ignored, and unknown values fall back to Plain.
 func ParseFormat(value string) Format {
-	if strings.EqualFold(value, JSON.String()) {
+	if strings.EqualFold(strings.TrimSpace(value), JSON.String()) {
 		return JSON
 	}
 	return Plain
