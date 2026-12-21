@@ -87,6 +87,19 @@ func testFormat(t *testing.T, context spec.G, it spec.S) {
 			Expect(log.ParseFormat("yaml")).To(Equal(log.Plain))
 		})
 
+		it("ignores surrounding whitespace", func() {
+			Expect(log.ParseFormat("json\n")).To(Equal(log.JSON))
+			Expect(log.ParseFormat(" json")).To(Equal(log.JSON))
+			Expect(log.ParseFormat("json ")).To(Equal(log.JSON))
+			Expect(log.ParseFormat("\tJSON\r\n")).To(Equal(log.JSON))
+		})
+
+		it("still rejects a value that only looks like json", func() {
+			Expect(log.ParseFormat("json5")).To(Equal(log.Plain))
+			Expect(log.ParseFormat("j son")).To(Equal(log.Plain))
+			Expect(log.ParseFormat("   ")).To(Equal(log.Plain))
+		})
+
 		it("round-trips through String", func() {
 			Expect(log.Plain.String()).To(Equal("plain"))
 			Expect(log.JSON.String()).To(Equal("json"))
@@ -121,6 +134,18 @@ func testFormat(t *testing.T, context spec.G, it spec.S) {
 
 		it("falls back to BPL_LOG_FORMAT at launch time", func() {
 			t.Setenv("BPL_LOG_FORMAT", "json")
+			Expect(log.CurrentFormat()).To(Equal(log.JSON))
+		})
+
+		it("reads a value a platform padded with whitespace", func() {
+			// A value carried through a file, a YAML block scalar or a shell
+			// substitution keeps its trailing newline, and the format then
+			// silently stayed plain.
+			t.Setenv("BP_LOG_FORMAT", "json\n")
+			Expect(log.CurrentFormat()).To(Equal(log.JSON))
+
+			os.Unsetenv("BP_LOG_FORMAT")
+			t.Setenv("BPL_LOG_FORMAT", " json ")
 			Expect(log.CurrentFormat()).To(Equal(log.JSON))
 		})
 
